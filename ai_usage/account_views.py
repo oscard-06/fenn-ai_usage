@@ -233,7 +233,38 @@ def overview_body(state, inner_w):
     return body
 
 
-def accounts_body(state, include_connect=True):
+def _wrapped_rows(sized_nodes, max_w, gap=6):
+    """Packs `(est_width, node)` items into horizontal rows that never exceed `max_w`."""
+    rows = []
+    cur = []
+    cur_w = 0
+    for bw, node in sized_nodes:
+        if cur and (cur_w + gap + bw) > max_w:
+            rows.append(row(cur, gap=gap, align="center"))
+            cur = []
+            cur_w = 0
+        cur.append(node)
+        cur_w += bw + (gap if cur_w else 0)
+    if cur:
+        rows.append(row(cur, gap=gap, align="center"))
+    return rows
+
+
+def _wrapped_provider_pills(cid, options, selected, max_w):
+    """Renders provider selector as a single chips bar if it fits, else wrapped pill rows."""
+    opts = list(options)
+    sel = max(0, min(len(opts) - 1, selected)) if opts else 0
+    est_total = sum(max(54, len(str(o)) * 7 + 26) for o in opts) + max(0, len(opts) - 1) * 4
+    if est_total <= max_w:
+        return [fenn.chips(cid, opts, selected=sel)]
+    items = [
+        (max(58, len(str(opt)) * 7 + 24), fenn.button(f"{cid}_opt:{idx}", label=str(opt), primary=(idx == sel)))
+        for idx, opt in enumerate(opts)
+    ]
+    return _wrapped_rows(items, max_w, gap=6)
+
+
+def accounts_body(state, include_connect=True, max_w=420):
     """Builds the account management view for detected CLIs and linked accounts."""
     body = []
     flash = flash_card(state)
@@ -290,10 +321,10 @@ def accounts_body(state, include_connect=True):
                 ], align="center")], padding=10))
             elif sl_state == "off":
                 body.append(fenn.card([fenn.row([
-                    fenn.text("Enable agy statusLine for live % quotas", size="small", color="dim"),
+                    fenn.text("Enable agy statusLine for live quotas", size="small", color="dim", wrap=True),
                     fenn.spacer(),
                     fenn.button("agy_sl_enable", label="Enable statusLine", icon="plug", primary=True),
-                ], align="center")], padding=10))
+                ], gap=6, align="center")], padding=10))
         if not det and not state.accounts:
             body.append(fenn.card([
                 fenn.text("No local CLI sessions found yet.", size="small", color="dim"),
@@ -301,17 +332,22 @@ def accounts_body(state, include_connect=True):
             ], padding=12, gap=8))
         return body
 
-    body.extend(connect_body(state, show_flash=False, include_rescan=not det))
+    body.extend(connect_body(state, show_flash=False, include_rescan=not det, max_w=max_w))
     return body
 
 
-def connect_body(state, show_flash=True, include_rescan=True):
+def connect_body(state, show_flash=True, include_rescan=True, max_w=420):
     """Builds the provider connection form for OAuth CLIs, API keys, and custom JSON."""
     body = []
     if show_flash:
         flash = flash_card(state)
         if flash:
             body.append(flash)
+
+    inner_w = max(210, int(max_w) - 22)
+    nonce = int(state.ui.get("input_nonce", 0))
+    tok_id = f"add_token:{nonce}" if nonce else "add_token"
+    name_id = f"add_name:{nonce}" if nonce else "add_name"
 
     kind = models.PROVIDER_ORDER[state.ui["add_kind"]]
     meta = models.PROVIDER_META[kind]
@@ -320,35 +356,58 @@ def connect_body(state, show_flash=True, include_rescan=True):
         fenn.text(f"Connect {meta['name']}", bold=True),
         fenn.spacer(),
     ]
+    if meta.get("steps"):
+        form_head.append(fenn.button(
+            f"copy_steps:{kind}", icon="copy", tooltip=f"Copy {meta['name']} setup instructions",
+        ))
     if include_rescan:
         form_head.append(fenn.button("rescan", icon="arrow-clockwise", tooltip="Re-scan PC for CLI logins"))
 
-    form = [
-        fenn.row(form_head, gap=8, align="center"),
-        fenn.chips(
-            "add_kind",
-            [models.PROVIDER_META[k]["name"] for k in models.PROVIDER_ORDER],
-            selected=state.ui["add_kind"],
-        ),
-    ]
+    form = [fenn.row(form_head, gap=6, align="center")]
+    form.extend(_wrapped_provider_pills(
+        "add_kind",
+        [models.PROVIDER_META[k]["name"] for k in models.PROVIDER_ORDER],
+        state.ui["add_kind"],
+        inner_w,
+    ))
 
     for step_line in meta.get("steps") or []:
         form.append(fenn.text(step_line, size="small", color="dim", wrap=True))
 
+    commands = meta.get("commands") or []
+    if commands:
+        cmd_items = [
+            (
+                max(76, len(f"Copy: {cmd_txt}") * 7 + 34),
+                fenn.button(
+                    f"copy_cmd:{kind}:{cmd_key}",
+                    label=f"Copy: {cmd_txt}",
+                    icon="copy",
+                    tooltip=f"Copy '{cmd_txt}' to clipboard",
+                ),
+            )
+            for cmd_key, cmd_txt in commands
+        ]
+        form.extend(_wrapped_rows(cmd_items, inner_w, gap=6))
+
     links = meta.get("links") or []
     if links:
-        form.append(row([
-            fenn.button(f"guide_link:{kind}:{key}", label=lbl, icon="arrow-square-out")
+        link_items = [
+            (
+                max(80, len(lbl) * 7 + 34),
+                fenn.button(f"guide_link:{kind}:{key}", label=lbl, icon="arrow-square-out"),
+            )
             for key, lbl, _ in links
-        ], gap=6, align="center"))
+        ]
+        form.extend(_wrapped_rows(link_items, inner_w, gap=6))
 
     cli_info = state.local_clis.get(kind)
     if cli_info and cli_info.get("found"):
         form.append(fenn.row([
-            fenn.text(f"{cli_info['label']} detected", size="small", color="green"),
+            fenn.text(f"{cli_info['label']} detected", size="small", color="green", wrap=True),
             fenn.spacer(),
-            fenn.button(f"add_cli:{kind}", label=f"Link {cli_info['label']}", icon="link", primary=True),
-        ], align="center"))
+            fenn.button(f"add_cli:{kind}", label=f"Link {meta['name']}", icon="link", primary=True),
+        ], gap=6, align="center"))
 
     if kind == "antigravity":
         sl_state = state.agy_statusline_state()
@@ -365,64 +424,75 @@ def connect_body(state, show_flash=True, include_rescan=True):
             ))
         else:
             form.append(fenn.row([
-                fenn.text("Stream live % quotas from agy statusLine", size="small", color="dim"),
+                fenn.text("Stream live % quotas from agy statusLine", size="small", color="dim", wrap=True),
                 fenn.spacer(),
                 fenn.button("agy_sl_enable", label="Enable statusLine", icon="plug", primary=True),
             ], align="center"))
 
     if kind == "custom":
-        form.append(row([
-            fenn.text("Templates:", size="small", color="faint"),
-            fenn.button("preset:deepseek", label="DeepSeek USD"),
-            fenn.button("preset:pct_used", label="Local LLM %"),
-        ], gap=6, align="center"))
+        form.extend(_wrapped_rows([
+            (72, fenn.text("Templates:", size="small", color="faint")),
+            (108, fenn.button("preset:deepseek", label="DeepSeek USD")),
+            (98, fenn.button("preset:pct_used", label="Local LLM %")),
+        ], inner_w, gap=6))
         preview_icon = state.ui["custom_icon_path"] or icons.builtin_icon_path("custom")
         icon_row = []
         if preview_icon:
             icon_row.append(fenn.image(path=preview_icon, width=22, height=22, rounding=5))
         icon_row += [
             fenn.button("pick_new_icon", label="Choose icon…", icon="upload"),
-            fenn.text("or drop an image here", size="small", color="faint"),
+            fenn.text("or drop an image", size="small", color="faint"),
         ]
         form += [
-            fenn.text_input("add_name", state.ui["add_name"], hint="Name (e.g. DeepSeek, Ollama)", live=True),
-            fenn.text_input("custom_url", state.ui["custom_url"], hint="JSON URL (https://…)", live=True),
-            fenn.text_input("add_token", state.ui["add_token"], hint=meta["hint"], live=True),
+            fenn.text_input(name_id, state.ui["add_name"], hint="Name (e.g. DeepSeek, Ollama)", width=inner_w, live=True),
+            fenn.text_input("custom_url", state.ui["custom_url"], hint="JSON URL (https://…)", width=inner_w, live=True),
+            fenn.text_input(tok_id, state.ui["add_token"], hint=meta["hint"], width=inner_w, live=True),
             fenn.text_input(
                 "custom_path", state.ui["custom_path"],
-                hint="JSON path to number (e.g. data.used_pct)", live=True,
+                hint="JSON path to number (e.g. data.used_pct)", width=inner_w, live=True,
             ),
-            fenn.chips("custom_mode", ["% used", "% left", "Used / Limit"], selected=state.ui["custom_mode"]),
         ]
+        form.extend(_wrapped_provider_pills(
+            "custom_mode", ["% used", "% left", "Used / Limit"], state.ui["custom_mode"], inner_w,
+        ))
         if state.ui["custom_mode"] == 2:
             form.append(fenn.text_input(
                 "custom_limit_path", state.ui["custom_limit_path"],
-                hint="JSON path to limit (e.g. data.limit)", live=True,
+                hint="JSON path to limit (e.g. data.limit)", width=inner_w, live=True,
             ))
+        form.extend(_wrapped_provider_pills(
+            "custom_color",
+            [lbl for lbl, _ in models.CUSTOM_COLOR_CHOICES],
+            state.ui["custom_color_idx"],
+            inner_w,
+        ))
         form += [
-            fenn.chips(
-                "custom_color",
-                [lbl for lbl, _ in models.CUSTOM_COLOR_CHOICES],
-                selected=state.ui["custom_color_idx"],
-            ),
             row(icon_row, gap=8, align="center"),
             fenn.row([
-                fenn.text_input("custom_label", state.ui["custom_label"], hint="Bar label", width=120, live=True),
+                fenn.text_input(
+                    "custom_label", state.ui["custom_label"], hint="Bar label",
+                    width=max(96, min(140, inner_w - 130)), live=True,
+                ),
                 fenn.spacer(),
                 fenn.button("add_custom", label="Add custom", icon="plus", primary=True),
             ], gap=6, align="center"),
         ]
     else:
-        submit_lbl = "Link project / token" if kind == "antigravity" else "Link token"
-        form += [
-            fenn.text_input("add_token", state.ui["add_token"], hint=meta["hint"], live=True),
-            fenn.row([
+        submit_lbl = "Link project" if kind == "antigravity" else "Link token"
+        form.append(fenn.text_input(tok_id, state.ui["add_token"], hint=meta["hint"], width=inner_w, live=True))
+        if inner_w >= 270:
+            name_w = max(110, inner_w - 132)
+            form.append(fenn.row([
                 fenn.text_input(
-                    "add_name", state.ui["add_name"], hint="Optional label (e.g. Work)", width=165, live=True,
+                    name_id, state.ui["add_name"], hint="Optional label (e.g. Work)", width=name_w, live=True,
                 ),
                 fenn.spacer(),
                 fenn.button("add_submit", label=submit_lbl, icon="key", primary=True),
-            ], gap=6, align="center"),
-        ]
+            ], gap=6, align="center"))
+        else:
+            form.append(fenn.text_input(
+                name_id, state.ui["add_name"], hint="Optional label (e.g. Work)", width=inner_w, live=True,
+            ))
+            form.append(fenn.button("add_submit", label=submit_lbl, icon="key", primary=True, width=0))
     body.append(fenn.card(form, padding=10, gap=8))
     return body

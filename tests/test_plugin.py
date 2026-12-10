@@ -524,6 +524,64 @@ class ProviderParserTests(unittest.TestCase):
             self.assertIn("24%", exp_json)
             self.assertIn("cached", exp_json)
 
+    def test_claude_oauth_headers_token_cleaning_and_wrapped_connect_ui(self):
+        # Token normalization strips Bearer, quotes, and extracts accessToken from credentials JSON.
+        self.assertEqual(fetchers.clean_claude_token('  "Bearer sk-ant-oat01-abc"  '), "sk-ant-oat01-abc")
+        cred_blob = json.dumps({"claudeAiOauth": {"accessToken": "sk-ant-oat01-from-json"}})
+        self.assertEqual(fetchers.clean_claude_token(cred_blob), "sk-ant-oat01-from-json")
+
+        # Claude OAuth usage request sends required claude-code User-Agent and anthropic-beta headers.
+        captured_headers = {}
+
+        def fake_http(url, headers=None, **kwargs):
+            captured_headers.update(headers or {})
+            return {"five_hour": {"utilization": 18.0, "resets_at": "2026-12-10T22:00:00Z"}}
+
+        with mock.patch.object(fetchers, "http_json", side_effect=fake_http):
+            acc = {"id": "cl:t", "kind": "claude", "mode": "token", "name": "Claude", "token": "Bearer sk-ant-oat01-xyz"}
+            res = fetchers.fetch_claude(acc)
+        self.assertEqual(res["status"], "ok")
+        self.assertEqual(captured_headers.get("Authorization"), "Bearer sk-ant-oat01-xyz")
+        self.assertEqual(captured_headers.get("anthropic-beta"), "oauth-2025-04-20")
+        self.assertTrue(str(captured_headers.get("User-Agent", "")).startswith("claude-code/"))
+
+        # CLAUDE_CONFIG_DIR and seconds-epoch expiresAt are parsed cleanly without false expiry.
+        with tempfile.TemporaryDirectory() as tmp_cfg:
+            cred_path = Path(tmp_cfg) / ".credentials.json"
+            cred_path.write_text(json.dumps({
+                "claudeAiOauth": {
+                    "accessToken": "sk-ant-oat01-dir",
+                    "subscriptionType": "max",
+                    "expiresAt": int(time.time()) + 3600,
+                }
+            }), encoding="utf-8")
+            with mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": tmp_cfg}):
+                cli = cli_auth.read_claude_cli()
+            self.assertIsNotNone(cli)
+            self.assertEqual(cli["access_token"], "sk-ant-oat01-dir")
+            self.assertFalse(cli["expired"])
+
+        # Connect AI wraps provider pills, offers copyable commands/steps, and rejects sessionKey cookies cleanly.
+        with tempfile.TemporaryDirectory() as data_dir, \
+             mock.patch.dict(os.environ, {"FENN_DATA_DIR": data_dir}):
+            app = fenn.Plugin()
+            st = state_mod.PluginState(app)
+            st.ui["nav"] = "connect"
+            st.ui["add_kind"] = 0  # claude
+            self.assertIsNone(st.add_token_account("claude", "sk-ant-sid01-browser-cookie"))
+            self.assertIn("sessionKey", st.ui["flash"][0])
+
+            panel = views.panel_view(st, 540, surface="popup")
+            validate_view(panel)
+            panel_json = json.dumps(panel)
+            # 7 providers must wrap into pill buttons instead of an overflowing 7-item chips bar.
+            self.assertIn("add_kind_opt:0", panel_json)
+            self.assertIn("add_kind_opt:6", panel_json)
+            self.assertIn("copy_steps:claude", panel_json)
+            self.assertIn("copy_cmd:claude:claude", panel_json)
+            self.assertIn("copy_cmd:claude:login", panel_json)
+            self.assertIn("add_submit", panel_json)
+
 
 class DynamicSizingTests(unittest.TestCase):
     def test_brand_colours_countdown_and_custom_icon_import(self):

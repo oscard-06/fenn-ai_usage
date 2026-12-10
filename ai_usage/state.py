@@ -103,6 +103,7 @@ class PluginState:
             "last_redraw": 0.0,
             "warned": None,
             "flash": None,             # (message, colour)
+            "input_nonce": 0,
             "add_kind": 0,
             "add_token": "",
             "add_name": "",
@@ -587,9 +588,15 @@ class PluginState:
             self.ui["flash"] = ("No new local CLIs found", "dim")
 
     def add_token_account(self, kind, token, custom_name=""):
-        token = token.strip()
+        token = fetchers.clean_claude_token(token) if kind == "claude" else str(token or "").strip()
         if not token:
             self.ui["flash"] = ("Paste a token or API key first", "orange")
+            return None
+        if kind == "claude" and token.startswith("sk-ant-sid"):
+            self.ui["flash"] = (
+                "Browser sessionKey cookies aren't supported — run 'claude' then /login and click Link, or use an Admin key (sk-ant-admin…)",
+                "orange",
+            )
             return None
         meta = models.PROVIDER_META[kind]
         mode = "token"
@@ -615,6 +622,7 @@ class PluginState:
         self.save_accounts()
         self.ui["add_token"] = ""
         self.ui["add_name"] = ""
+        self.ui["input_nonce"] = int(self.ui.get("input_nonce", 0)) + 1
         self.ui["flash"] = (f"Linked {name}", "green")
         return acc["id"]
 

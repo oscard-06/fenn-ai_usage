@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -20,6 +21,8 @@ import time
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 _REFRESH_LOCK = threading.Lock()
 _LAST_REFRESH = {}
+_CLAUDE_VER_CACHE = None
+_DEFAULT_CLAUDE_UA_VER = "2.1.69"
 
 
 def _read_json_file(path):
@@ -65,7 +68,20 @@ def extract_chatgpt_jwt_meta(token):
     return {"expired": expired, "account_id": account_id, "plan": plan}
 
 
+def _claude_cli_paths():
+    paths = []
+    cfg_dir = os.environ.get("CLAUDE_CONFIG_DIR")
+    if cfg_dir:
+        paths.append(Path(cfg_dir) / ".credentials.json")
+    paths.append(Path.home() / ".claude" / ".credentials.json")
+    paths.append(Path.home() / ".config" / "claude" / ".credentials.json")
+    return paths
+
+
 def _claude_cli_path():
+    for candidate in _claude_cli_paths():
+        if candidate.exists():
+            return candidate
     return Path.home() / ".claude" / ".credentials.json"
 
 
@@ -176,21 +192,72 @@ def _win32_read_credential(target_name):
         return None
 
 
-def read_claude_cli():
-    """Reads Claude Code's OAuth credentials if present."""
-    data = _read_json_file(_claude_cli_path())
+def _parse_claude_oauth_dict(data):
     if not isinstance(data, dict):
         return None
-    oauth = data.get("claudeAiOauth")
+    oauth = data.get("claudeAiOauth") if isinstance(data.get("claudeAiOauth"), dict) else data
     if not isinstance(oauth, dict) or not oauth.get("accessToken"):
         return None
-    exp_ms = oauth.get("expiresAt")
-    expired = isinstance(exp_ms, (int, float)) and (exp_ms / 1000.0) < (time.time() + 30)
+    exp_raw = oauth.get("expiresAt")
+    expired = False
+    if isinstance(exp_raw, (int, float)):
+        exp_ts = (exp_raw / 1000.0) if exp_raw > 1e11 else float(exp_raw)
+        expired = exp_ts < (time.time() + 30)
+    elif isinstance(exp_raw, str):
+        exp_ts = _parse_iso_ts(exp_raw)
+        expired = exp_ts is not None and exp_ts < (time.time() + 30)
     return {
-        "access_token": str(oauth["accessToken"]),
-        "plan": oauth.get("subscriptionType"),
+        "access_token": str(oauth["accessToken"]).strip(),
+        "plan": oauth.get("subscriptionType") or oauth.get("rateLimitTier"),
         "expired": expired,
     }
+
+
+def read_claude_cli():
+    """Reads Claude Code's OAuth credentials from CLAUDE_CONFIG_DIR, ~/.claude, or OS keyring."""
+    for path in _claude_cli_paths():
+        parsed = _parse_claude_oauth_dict(_read_json_file(path))
+        if parsed:
+            return parsed
+    for target in ("Claude Code-credentials", "claude-code-credentials"):
+        raw = _win32_read_credential(target)
+        if not raw:
+            continue
+        try:
+            obj = json.loads(raw)
+        except ValueError:
+            obj = None
+        parsed = _parse_claude_oauth_dict(obj)
+        if parsed:
+            return parsed
+    return None
+
+
+def claude_cli_version():
+    """Returns the installed Claude Code semver (or a current fallback) for OAuth usage User-Agent."""
+    global _CLAUDE_VER_CACHE
+    if _CLAUDE_VER_CACHE is not None:
+        return _CLAUDE_VER_CACHE
+    exe = shutil.which("claude")
+    if exe:
+        try:
+            res = subprocess.run(
+                [exe, "--version"],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=3,
+                creationflags=_NO_WINDOW,
+                check=False,
+            )
+            m = re.search(r"(\d+\.\d+\.\d+)", (res.stdout or "") + " " + (res.stderr or ""))
+            if m:
+                _CLAUDE_VER_CACHE = m.group(1)
+                return _CLAUDE_VER_CACHE
+        except (OSError, subprocess.SubprocessError):
+            pass
+    _CLAUDE_VER_CACHE = _DEFAULT_CLAUDE_UA_VER
+    return _CLAUDE_VER_CACHE
 
 
 def read_codex_cli():

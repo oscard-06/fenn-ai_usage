@@ -170,6 +170,21 @@ def on_event(event):
     elif eid == "rescan":
         state.rescan_clis()
         state.ui["flash"] = ("Scanned PC for local CLI logins", "dim")
+    elif eid.startswith("copy_cmd:"):
+        parts = eid.split(":", 2)
+        if len(parts) == 3:
+            pkind, cmd_key = parts[1], parts[2]
+            for k, cmd_txt in models.PROVIDER_META.get(pkind, {}).get("commands", []):
+                if k == cmd_key:
+                    app.copy(cmd_txt)
+                    state.ui["flash"] = (f"Copied '{cmd_txt}' to clipboard", "green")
+                    break
+    elif eid.startswith("copy_steps:"):
+        pkind = eid.split(":", 1)[1]
+        meta = models.PROVIDER_META.get(pkind)
+        if meta and meta.get("steps"):
+            app.copy("\n".join(meta["steps"]))
+            state.ui["flash"] = (f"Copied {meta['name']} setup instructions", "green")
     elif eid.startswith("guide_link:"):
         parts = eid.split(":", 2)
         if len(parts) == 3:
@@ -266,7 +281,7 @@ def on_event(event):
             idx = max(0, min(len(models.PROVIDER_ORDER) - 1, int(val.get("index", 0))))
         state.ui["add_kind"] = idx
         state.ui["flash"] = None
-    elif eid == "add_token":
+    elif eid == "add_token" or eid.startswith("add_token:"):
         state.ui["add_token"] = str(val or "")
         if kind == "submit" and models.PROVIDER_ORDER[state.ui["add_kind"]] != "custom":
             acc_id = state.add_token_account(
@@ -274,7 +289,7 @@ def on_event(event):
             )
             if acc_id:
                 state.refresh_all(force=True, target_id=acc_id)
-    elif eid == "add_name":
+    elif eid == "add_name" or eid.startswith("add_name:"):
         state.ui["add_name"] = str(val or "")
     elif eid == "custom_url":
         state.ui["custom_url"] = str(val or "")

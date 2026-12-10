@@ -1,10 +1,12 @@
 """Live usage fetchers for AI providers, local CLIs, and custom JSON endpoints."""
 
 from datetime import datetime, timezone
+import json
 import time
 
 from ai_usage.cli_auth import (
     antigravity_statusline_state,
+    claude_cli_version,
     extract_chatgpt_jwt_meta,
     read_antigravity_auth,
     read_antigravity_local_meta,
@@ -45,13 +47,32 @@ def _api_error_result(account, exc, auth_statuses=(401, 403)):
 
 # Claude -----------------------------------------------------------------------
 
+def clean_claude_token(raw):
+    """Normalises a pasted Claude token, stripping quotes, 'Bearer ', or extracting from credentials JSON."""
+    tok = str(raw or "").strip().strip('"').strip("'").strip()
+    if tok.lower().startswith("bearer "):
+        tok = tok[7:].strip().strip('"').strip("'")
+    if tok.startswith("{"):
+        try:
+            obj = json.loads(tok)
+            if isinstance(obj, dict):
+                oauth = obj.get("claudeAiOauth") if isinstance(obj.get("claudeAiOauth"), dict) else obj
+                if isinstance(oauth, dict) and oauth.get("accessToken"):
+                    return str(oauth["accessToken"]).strip()
+        except ValueError:
+            pass
+    return tok
+
+
 def _claude_oauth_usage_req(token):
-    """Queries Anthropic's OAuth usage endpoint for Claude Pro/Max quotas."""
+    """Queries Anthropic's OAuth usage endpoint with the required Claude Code headers."""
     return http_json(
         "https://api.anthropic.com/api/oauth/usage",
         headers={
             "Authorization": f"Bearer {token}",
             "anthropic-beta": "oauth-2025-04-20",
+            "User-Agent": f"claude-code/{claude_cli_version()}",
+            "Content-Type": "application/json",
         },
     )
 
@@ -60,28 +81,31 @@ def fetch_claude(account):
     """Fetches usage for Claude Code OAuth, Admin API keys, or standard API keys."""
     mode = account.get("mode", "cli")
     plan = None
+    cli_expired = False
     if mode == "cli":
         cli = read_claude_cli()
         if not cli:
             return make_result(
                 account, status="auth",
-                note="Claude Code credentials not found (~/.claude/.credentials.json)",
+                note="Claude Code credentials not found — run 'claude' and /login, then click Re-scan",
             )
         if cli.get("expired"):
             refreshed = refresh_claude_cli()
             if refreshed and not refreshed.get("expired"):
                 cli = refreshed
-        token = cli["access_token"]
+        token = clean_claude_token(cli["access_token"])
         plan = cli.get("plan")
-        if cli.get("expired"):
-            return make_result(
-                account, plan=_nice_plan(plan),
-                status="auth", note="Session expired — open 'claude' once to refresh",
-            )
+        cli_expired = bool(cli.get("expired"))
     else:
-        token = str(account.get("token") or "").strip()
+        token = clean_claude_token(account.get("token"))
         if not token:
             return make_result(account, status="auth", note="Missing Claude token or API key")
+
+    if token.startswith("sk-ant-sid"):
+        return make_result(
+            account, status="auth",
+            note="Browser sessionKey cookies are not supported — sign in via Claude Code ('claude' -> /login) or paste an Admin key (sk-ant-admin…)",
+        )
 
     if mode == "admin_key" or token.startswith("sk-ant-admin"):
         start = datetime.now(timezone.utc).replace(day=1, hour=0, minute=0, second=0, microsecond=0)
@@ -129,7 +153,7 @@ def fetch_claude(account):
         if exc.status == 401 and mode == "cli":
             refreshed = refresh_claude_cli()
             if refreshed and not refreshed.get("expired") and refreshed.get("access_token") != token:
-                token = refreshed["access_token"]
+                token = clean_claude_token(refreshed["access_token"])
                 plan = refreshed.get("plan") or plan
                 try:
                     data = _claude_oauth_usage_req(token)
@@ -137,16 +161,18 @@ def fetch_claude(account):
                 except HttpApiError as exc2:
                     exc = exc2
         if exc is not None:
-            if exc.status == 403 and "user:profile" in exc.message:
+            low_msg = exc.message.lower()
+            if exc.status == 403 and ("user:profile" in low_msg or "scope" in low_msg or "permission" in low_msg):
                 return make_result(
-                    account, status="auth",
-                    note="Token lacks user:profile scope — sign in interactively via 'claude' (/login)",
+                    account, plan=_nice_plan(plan), status="auth",
+                    note="Token lacks user:profile scope (setup-token is not supported) — run 'claude' then /login and click Link Claude Code",
                 )
             if exc.status in (401, 403):
-                return make_result(
-                    account, plan=_nice_plan(plan),
-                    status="auth", note="Session expired — open Claude Code (/login) to refresh",
-                )
+                if mode == "cli" or cli_expired:
+                    note = "Session expired — open 'claude' and run /login to refresh"
+                else:
+                    note = f"Claude auth rejected ({exc.message}) — link Claude Code ('claude' -> /login) or use an Admin key (sk-ant-admin…)"
+                return make_result(account, plan=_nice_plan(plan), status="auth", note=note)
             if exc.status == 429:
                 wait_secs = max(60, min(900, exc.retry_after or 180))
                 cd = format_countdown(time.time() + wait_secs)

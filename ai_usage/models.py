@@ -13,9 +13,13 @@ PROVIDER_META = {
         "url": "https://claude.ai/settings/usage",
         "hint": "Paste Claude OAuth token, Admin key (sk-ant-admin…), or API key",
         "steps": [
-            "1. For 5h/7d limits: sign in via Claude Code ('claude' -> /login), then click Link.",
+            "1. For 5h/7d limits: run 'claude' in terminal, type /login, then click Re-scan & Link.",
             "2. For API spend: paste an Admin key (sk-ant-admin…) from Anthropic Console.",
-            "3. Note: 'setup-token' tokens lack user:profile scope and return 403 on usage.",
+            "3. Note: 'claude setup-token' lacks user:profile scope and returns 403 on usage.",
+        ],
+        "commands": [
+            ("claude", "claude"),
+            ("login", "/login"),
         ],
         "links": [
             ("usage", "Usage page", "https://claude.ai/settings/usage"),
@@ -34,6 +38,9 @@ PROVIDER_META = {
             "1. For Plus/Pro limits: run 'codex login' once, then click Link Codex CLI.",
             "2. Or paste a ChatGPT bearer JWT (account ID is detected automatically).",
             "3. Admin keys (sk-admin…) show monthly spend; sk-proj-… verifies status.",
+        ],
+        "commands": [
+            ("codex", "codex login"),
         ],
         "links": [
             ("usage", "Codex usage", "https://chatgpt.com/codex/settings/usage"),
@@ -103,6 +110,9 @@ PROVIDER_META = {
         "steps": [
             "1. Run 'gh auth login' in terminal, then click Link GitHub CLI.",
             "2. Or paste a GitHub OAuth / classic token with Copilot access.",
+        ],
+        "commands": [
+            ("gh", "gh auth login"),
         ],
         "links": [
             ("copilot", "Copilot settings", "https://github.com/settings/copilot"),

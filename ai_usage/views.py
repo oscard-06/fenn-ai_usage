@@ -189,14 +189,16 @@ def _expanded_body(state, content_w, page_h, accent_hex, accent_hi, ink_hex, pre
             link_text="Add new", link_action="nav:connect", accent_hi=accent_hi,
         )
         canvases[f"{prefix}_head"] = hc
-        return [hc.node(f"{prefix}_head")] + accounts_body(state, include_connect=False)
+        return [hc.node(f"{prefix}_head")] + accounts_body(state, include_connect=False, max_w=content_w)
 
     if nav == "connect":
         hc = ui_canvas.section_heading_canvas(
             content_w, "Connect AI", link_text="All accounts", link_action="nav:accounts", accent_hi=accent_hi,
         )
         canvases[f"{prefix}_head"] = hc
-        return [hc.node(f"{prefix}_head")] + connect_body(state, show_flash=True, include_rescan=True)
+        return [hc.node(f"{prefix}_head")] + connect_body(
+            state, show_flash=True, include_rescan=True, max_w=content_w,
+        )
 
     hc = ui_canvas.section_heading_canvas(
         content_w, "Settings", link_text="Overview", link_action="nav:overview", accent_hi=accent_hi,
@@ -218,7 +220,7 @@ def panel_view(state, total_w, surface="page"):
         if state.ui["tab"] == 0:
             body = overview_body(state, inner_w)
         elif state.ui["tab"] == 1:
-            body = accounts_body(state, include_connect=True)
+            body = accounts_body(state, include_connect=True, max_w=inner_w)
         else:
             body = _settings_body(state, max_w=inner_w)
         return fenn.column(top + [fenn.column(body, gap=8, scroll=True, id=f"{prefix}-narrow")], gap=8)
